@@ -572,18 +572,25 @@ test('inaccessible parent folder fails fast, null expires_in defaults safely, sp
     assets: [], details: {}, renditions: [],
   });
   await assert.rejects(runPull({local: f.local, reader: orphanReader, tenant: 'site-a', options: {consent: true}, output() {}}), /inaccessible parent folder/);
+  await assert.rejects(runPull({local: f.local, reader: orphanReader, tenant: 'site-a', options: {consent: true, resume: true}, output() {}}), /inaccessible parent folder/);
   const videoReader = makeCustomReader({
     folders: [{id: 'root-f', name: 'RootF', parent_folder_id: null}],
     assets: [{id: 'video-one', type: 'video', title: 'Demo video', folder_id: 'root-f', mime_type: 'video/mp4', file_extension: 'mp4', file_size: 18}],
     details: {
-      '/v3/videos/video-one': {id: 'video-one', type: 'video', title: 'Demo video', folder_id: 'root-f', mime_type: 'video/mp4', file_extension: 'mp4', file_size: 18, url: `${f.remote}/media/asset-two`},
+      '/v3/videos/video-one': {id: 'video-one', type: 'video', title: 'Demo video', folder_id: 'root-f', mime_type: 'video/mp4', file_extension: 'mp4', file_size: 18, url: `${f.remote}/media/redirect-video`},
       '/v3/renditions/poster-one': {id: 'poster-one', title: 'Poster', mime_type: 'image/jpeg', file_extension: 'jpg', file_size: 18, url: `${f.remote}/media/asset-two`},
     },
     renditions: [{id: 'poster-one'}],
     tokenExpires: null,
   });
-  await runPull({local: f.local, reader: videoReader, tenant: 'site-a', options: {consent: true}, output() {}});
+  const origFetch = videoReader.fetch;
+  videoReader.fetch = async (url, init) => new URL(url).pathname === '/media/redirect-video'
+    ? new Response('', {status: 302, headers: {Location: 'https://cdn.example/video.mp4'}})
+    : origFetch(url, init);
+  await runPull({local: f.local, reader: videoReader, tenant: 'site-a', options: {consent: true, files: true, cap: 10000}, output() {}});
   assert.ok(videoReader.expires - Date.now() > 200000);
   const poster = runtime.store.assets.find(a => a.remoteId === 'poster-one');
   assert.equal(poster.type, 'image');
+  assert.equal(poster.downloaded, true);
+  assert.ok(runtime.store.state.pull.report.some(row => /redirected \(HTTP 302\)/.test(row.reason)));
 });

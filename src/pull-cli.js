@@ -11,9 +11,15 @@ export async function localClient(address, tenant, fetchImpl = fetch) {
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new PullError('Use a local server at http://127.0.0.1:PORT');
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(tenant)) throw new PullError('Choose a valid instance ID');
   const base = url.origin;
-  const request = async (path, options = {}, timeoutMs = 15000) => {
+  const request = async (path, options = {}, timeoutMs = 15000, action = '') => {
     try { return await fetchImpl(base+path,{...options,redirect:'error',signal:AbortSignal.timeout(timeoutMs)}); }
-    catch { throw new PullError('Local Assets is unavailable at 127.0.0.1; start it first'); }
+    catch (error) {
+      if (error?.name === 'TimeoutError' && (action === 'commit' || action === 'delete')) {
+        const timeoutErr = new PullError(`Local ${action} timed out while finishing; run npm run pull -- status ${tenant} before retrying`, 'local-timeout');
+        throw timeoutErr;
+      }
+      throw new PullError('Local Assets is unavailable at 127.0.0.1; start it first');
+    }
   };
   const response = await request('/'); const page = await response.text();
   const csrf = /name="csrf" value="([a-f0-9]+)"/.exec(page)?.[1];
@@ -21,7 +27,7 @@ export async function localClient(address, tenant, fetchImpl = fetch) {
   const invoke = async (action, data = {}) => {
     const status = action === 'status';
     const timeoutMs = action === 'commit' || action === 'delete' ? 120000 : 15000;
-    const response = await request(`/tenants/${tenant}/pull/${action}`,status ? {} : {method:'POST',headers:{'Content-Type':'application/json',Origin:base},body:JSON.stringify({csrf,...data})},timeoutMs);
+    const response = await request(`/tenants/${tenant}/pull/${action}`,status ? {} : {method:'POST',headers:{'Content-Type':'application/json',Origin:base},body:JSON.stringify({csrf,...data})},timeoutMs,action);
     let value; try { value = await response.json(); } catch { throw new PullError('Invalid local pull response'); }
     if (!response.ok) throw new PullError(value.message ?? 'Local pull action failed',value.code);
     return value;
@@ -51,7 +57,7 @@ export async function runPull({local, reader, tenant, options = {}, confirm = as
     output(`Copied ${result.count} assets into Local Assets. ${result.report.length} unresolved links; see the pull report in the dashboard.`);
     return result;
   } catch (error) {
-    await local('fail',{session}).catch(()=>{});
+    if (error?.code !== 'local-timeout') await local('fail',{session}).catch(()=>{});
     if (error instanceof PullError) throw error;
     throw new PullError('Pull failed; last good copy retained. Resume the pull.');
   } finally { clearInterval(timer); }

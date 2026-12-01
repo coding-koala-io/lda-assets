@@ -17,6 +17,20 @@ const atomic = (file, value) => {
   finally { rmSync(tmp,{force:true}); }
 };
 
+export const reportKey = row => `${row.address}\0${row.reason}\0${row.link ?? ''}`;
+
+function applyDelta(stage, d) {
+  for (const folder of d.folders ?? []) stage.folders.push(folder);
+  for (const asset of d.assets ?? []) stage.assets.push(asset);
+  for (const id of d.done ?? []) stage.done.push(id);
+  for (const row of d.report ?? []) stage.report.push(row);
+  if (d.links) Object.assign(stage.links, d.links);
+  if (Number.isFinite(d.bytes)) stage.bytes = d.bytes;
+  if (Number.isInteger(d.offset)) stage.offset = d.offset;
+  if (Number.isInteger(d.folderOffset)) stage.folderOffset = d.folderOffset;
+  if (typeof d.foldersDone === 'boolean') stage.foldersDone = d.foldersDone;
+}
+
 /** Single append-only NDJSON log: each delta commits folders/assets/done/offsets together on one newline-terminated line. */
 function loadStageLog(dir) {
   const logFile = join(dir,'checkpoint.ndjson');
@@ -37,16 +51,7 @@ function loadStageLog(dir) {
   };
   for (let i = 1; i < lines.length; i++) {
     const entry = JSON.parse(lines[i]);
-    const d = entry.delta ?? {};
-    for (const folder of d.folders ?? []) stage.folders.push(folder);
-    for (const asset of d.assets ?? []) stage.assets.push(asset);
-    for (const id of d.done ?? []) stage.done.push(id);
-    for (const row of d.report ?? []) stage.report.push(row);
-    if (d.links) Object.assign(stage.links, d.links);
-    if (Number.isFinite(d.bytes)) stage.bytes = d.bytes;
-    if (Number.isInteger(d.offset)) stage.offset = d.offset;
-    if (Number.isInteger(d.folderOffset)) stage.folderOffset = d.folderOffset;
-    if (typeof d.foldersDone === 'boolean') stage.foldersDone = d.foldersDone;
+    applyDelta(stage, entry.delta ?? {});
   }
   return stage;
 }
@@ -103,13 +108,19 @@ export class PullSession {
     this.stagedFileBytes = undefined;
     this.stage = resume ? loadStageLog(this.dir) : null;
     if (this.stage && (this.stage.base !== base || this.stage.signature !== signature)) throw new PullError('Resume no longer matches the local copy or pull options. Start a new pull.');
-    if (!this.stage) {
+    if (this.stage) {
+      const filesDir = join(this.dir,'files');
+      if (existsSync(filesDir)) {
+        const keep = new Set(this.stage.assets.filter(a=>a.downloaded).map(a=>`${a.id}.${a.ext}`));
+        for (const name of readdirSync(filesDir)) if (!keep.has(name)) rmSync(join(filesDir,name),{force:true});
+      }
+    } else {
       this.cleanStage();
       this.stage = {base,signature,folders:[],assets:[],done:[],report:[],links:{},bytes:0,offset:0,folderOffset:0,foldersDone:false};
       mkdirSync(this.dir,{recursive:true});
       writeFileSync(join(this.dir,'checkpoint.ndjson'), JSON.stringify({header:{base,signature}}) + '\n');
     }
-    this.reportKeys = new Set(this.stage.report.map(row=>`${row.address}\0${row.reason}\0${row.link ?? ''}`));
+    this.reportKeys = new Set(this.stage.report.map(reportKey));
     this.active = {id:randomBytes(24).toString('hex'),expires:Date.now()+30000};
     this.record('started',this.stage.done.length);
     const clientCheckpoint = {base,signature,done:this.stage.done,bytes:this.stage.bytes,offset:this.stage.offset,folderOffset:this.stage.folderOffset,foldersDone:this.stage.foldersDone,folders:this.stage.folders,assets:[],report:[],links:this.stage.links};
@@ -125,10 +136,10 @@ export class PullSession {
     this.check(session);
     const d = payload.delta;
     if (!d || d.base !== this.stage.base || d.signature !== this.stage.signature) throw new PullError('Invalid checkpoint');
-    this.reportKeys ??= new Set(this.stage.report.map(row=>`${row.address}\0${row.reason}\0${row.link ?? ''}`));
+    this.reportKeys ??= new Set(this.stage.report.map(reportKey));
     const newReport = [];
     for (const row of d.report ?? []) {
-      const key = `${row.address}\0${row.reason}\0${row.link ?? ''}`;
+      const key = reportKey(row);
       if (!this.reportKeys.has(key)) { this.reportKeys.add(key); newReport.push(row); }
     }
     const record = {
@@ -145,15 +156,7 @@ export class PullSession {
     // Single atomic OS append before mutating in-memory state: disk and memory cannot drift.
     await fsp.mkdir(this.dir,{recursive:true});
     await fsp.appendFile(join(this.dir,'checkpoint.ndjson'), JSON.stringify({delta:record}) + '\n');
-    for (const folder of record.folders ?? []) this.stage.folders.push(folder);
-    for (const asset of record.assets ?? []) this.stage.assets.push(asset);
-    for (const id of record.done ?? []) this.stage.done.push(id);
-    for (const row of newReport) this.stage.report.push(row);
-    if (record.links) Object.assign(this.stage.links,record.links);
-    if (record.bytes !== undefined) this.stage.bytes = record.bytes;
-    if (record.offset !== undefined) this.stage.offset = record.offset;
-    if (record.folderOffset !== undefined) this.stage.folderOffset = record.folderOffset;
-    if (record.foldersDone !== undefined) this.stage.foldersDone = record.foldersDone;
+    applyDelta(this.stage, record);
     return {ok:true};
   }
   async chunk(session, key, data, reset = false) {

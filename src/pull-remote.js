@@ -106,7 +106,8 @@ export class CmpReader {
       catch { if (attempt === 0) await this.wait(50); }
     }
     if (!stored) throw new PullError('Cannot save the rotated refresh token in Windows Credential Manager; pull stopped');
-    this.access = token.access_token; this.expires = this.now() + Math.max(1, Number(token.expires_in ?? 300) - 30)*1000;
+    const ttl = Number(token.expires_in);
+    this.access = token.access_token; this.expires = this.now() + Math.max(1, (Number.isFinite(ttl) ? ttl : 300) - 30)*1000;
   }
   async get(path) {
     if (!this.access || this.now() >= this.expires) await this.authenticate();

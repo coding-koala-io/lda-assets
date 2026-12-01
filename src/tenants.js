@@ -109,9 +109,14 @@ export class TenantRegistry {
     const evicted = removed.map(entry => this.runtimes.get(entry.id)).filter(Boolean); const moved = [];
     for (const runtime of relinked) runtime.busy = true;
     for (const runtime of evicted) runtime.busy = true;
+    const cleaned = new Set();
     try {
       // Keep the original destination until its client documents have been removed successfully.
-      for (const runtime of relinked) await runtime.pull.removeGraphProjection({skipGraph});
+      for (const runtime of relinked) {
+        const wasProjected = Boolean(runtime.store.state.pullProjected);
+        await runtime.pull.removeGraphProjection({skipGraph});
+        if (!skipGraph && wasProjected) cleaned.add(runtime);
+      }
       for (const runtime of evicted) { await runtime.sync.close(); runtime.store.flush(); }
       for (const move of moves) if (existsSync(move.from)) { renameSync(move.from,move.to); moved.push(move); }
       commit();
@@ -123,6 +128,7 @@ export class TenantRegistry {
     } catch (error) {
       for (const move of moved.reverse()) renameSync(move.to,move.from);
       for (const runtime of evicted) runtime.sync.closed = false;
+      for (const runtime of cleaned) runtime.sync.schedule();
       throw error;
     } finally { for (const runtime of [...evicted,...relinked]) runtime.busy = false; }
     for (const old of removed) {

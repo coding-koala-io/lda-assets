@@ -80,6 +80,9 @@ export async function copyAssets({reader, local, session, checkpoint, tenant, ba
       await flushDelta({folders:addedFolders});
       if (!more) break;
     }
+    for (const folder of stage.folders ?? []) {
+      if (folder.parentId && !folderIds.has(folder.parentId)) throw new PullError('A folder refers to an inaccessible parent folder');
+    }
   }
   async function convert(raw, parent = null) {
     const rid = remoteId(raw.id); const id = randomBytes(16).toString('hex');

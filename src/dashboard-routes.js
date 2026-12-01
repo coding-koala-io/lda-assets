@@ -79,7 +79,7 @@ export async function handleDashboard({aboutRoot,path,method,url,bytes,headers,r
     if ((tenant.pull || store.state.pull) && route==='/graph') {
       try { assertPullGraphAddress(values.gatewayAddress); } catch (error) { throw fail(error.message); }
     }
-    await registry.edit(entries=>entries.map(entry=>entry.id===tenant.id?{...entry,graph:route.endsWith('unlink')?{}:{gatewayAddress:values.gatewayAddress,appKey:values.appKey,secret:values.secret}}:entry));
+    await registry.edit(entries=>entries.map(entry=>entry.id===tenant.id?{...entry,graph:route.endsWith('unlink')?{}:{gatewayAddress:values.gatewayAddress,appKey:values.appKey,secret:values.secret}}:entry),{skipGraph:values.skipGraph==='yes'});
     if(route==='/graph')runtime.sync.schedule();return done(route.endsWith('unlink')?'Graph link removed':'Graph link saved','graph-link');
   }
   if(route==='/sync'){await runtime.sync.sync();return done(store.state.lastSync.error?'Sync failed; see the error below.':'All assets synchronized to Graph','graph-link');}

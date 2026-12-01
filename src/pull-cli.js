@@ -11,8 +11,8 @@ export async function localClient(address, tenant, fetchImpl = fetch) {
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new PullError('Use a local server at http://127.0.0.1:PORT');
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(tenant)) throw new PullError('Choose a valid instance ID');
   const base = url.origin;
-  const request = async (path, options = {}) => {
-    try { return await fetchImpl(base+path,{...options,redirect:'error',signal:AbortSignal.timeout(15000)}); }
+  const request = async (path, options = {}, timeoutMs = 15000) => {
+    try { return await fetchImpl(base+path,{...options,redirect:'error',signal:AbortSignal.timeout(timeoutMs)}); }
     catch { throw new PullError('Local Assets is unavailable at 127.0.0.1; start it first'); }
   };
   const response = await request('/'); const page = await response.text();
@@ -20,7 +20,8 @@ export async function localClient(address, tenant, fetchImpl = fetch) {
   if (!response.ok || !csrf) throw new PullError('Cannot open the local admin session');
   const invoke = async (action, data = {}) => {
     const status = action === 'status';
-    const response = await request(`/tenants/${tenant}/pull/${action}`,status ? {} : {method:'POST',headers:{'Content-Type':'application/json',Origin:base},body:JSON.stringify({csrf,...data})});
+    const timeoutMs = action === 'commit' || action === 'delete' ? 120000 : 15000;
+    const response = await request(`/tenants/${tenant}/pull/${action}`,status ? {} : {method:'POST',headers:{'Content-Type':'application/json',Origin:base},body:JSON.stringify({csrf,...data})},timeoutMs);
     let value; try { value = await response.json(); } catch { throw new PullError('Invalid local pull response'); }
     if (!response.ok) throw new PullError(value.message ?? 'Local pull action failed',value.code);
     return value;

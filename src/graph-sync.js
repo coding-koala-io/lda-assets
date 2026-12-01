@@ -1,7 +1,7 @@
 import {fileUrl} from './store.js';
 import {normalizeDimensions} from './dimensions.js';
 const p = (type, extra = {}) => ({type, searchable: false, index: true, ...extra});
-const common = {Id:p('String'), Url:p('String'), Title:p('String',{searchable:true}), Description:p('String',{searchable:true}), AltText:p('String'), MimeType:p('String'), CreatedAt:p('DateTime'), ModifiedAt:p('DateTime'), RemoteId:p('String'), ParentAssetId:p('String'), PullMetadata:p('String')};
+const common = {Id:p('String'), Url:p('String'), Title:p('String',{searchable:true}), Description:p('String',{searchable:true}), AltText:p('String'), MimeType:p('String'), CreatedAt:p('DateTime'), ModifiedAt:p('DateTime'), RemoteId:p('String'), ParentAssetId:p('String'), PullMetadata:p('String',{index:false})};
 export const TYPE_MODEL = {
   contentTypes: {
     cmp_Asset: {abstract: true, contentType: ['_Item'], properties: common},

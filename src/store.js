@@ -66,9 +66,19 @@ export class Store {
   flush() {
     clearTimeout(this.timer);
     if (!this.dirty || this.dataDir === ':memory:') return;
+    this.writeSnapshot(this.state);
+    this.dirty = false;
+  }
+  replaceState(next) {
+    clearTimeout(this.timer);
+    if (this.dataDir !== ':memory:') this.writeSnapshot(next);
+    this.state = next;
+    this.dirty = false;
+  }
+  writeSnapshot(state) {
     mkdirSync(this.dataDir, {recursive: true});
     const file = join(this.dataDir, 'assets.json'); const temporary = `${file}.${randomUUID()}.tmp`;
-    try { writeFileSync(temporary, JSON.stringify(this.state, null, 2) + '\n'); renameSync(temporary, file); this.dirty = false; }
+    try { writeFileSync(temporary, JSON.stringify(state, null, 2) + '\n'); renameSync(temporary, file); }
     finally { if (existsSync(temporary)) unlinkSync(temporary); }
   }
   filePath(asset) { return join(this.dataDir, 'files', `${asset.id}.${asset.ext}`); }

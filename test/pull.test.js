@@ -359,8 +359,7 @@ test('resume recovers a crash after binary move; invalid staged metadata never p
   fs.mkdirSync(join(runtime.store.dataDir,'files'),{recursive:true});fs.renameSync(join(runtime.pull.dir,'files',key),join(runtime.store.dataDir,'files',key));
   await f.run({resume:true,files:true,cap:10000});assert.ok(runtime.store.assets.every(a=>runtime.store.hasFile(a)));
   const before=JSON.stringify(runtime.store.state);const next=await f.local('begin',{options:{}});
-  next.checkpoint.folders=[{id:'a'.repeat(32),name:'cycle',parentId:'a'.repeat(32)}];
-  await f.local('save',{session:next.session,checkpoint:next.checkpoint});
+  await f.local('save',{session:next.session,delta:{base:next.checkpoint.base,signature:next.checkpoint.signature,folders:[{id:'a'.repeat(32),name:'cycle',parentId:'a'.repeat(32)}]}});
   await assert.rejects(f.local('commit',{session:next.session}),/Folder cycle/);assert.equal(JSON.stringify(runtime.store.state),before);await f.local('fail',{session:next.session});
 });
 
@@ -513,4 +512,31 @@ test('partial Graph sync with journal error still marks pullProjected so delete 
   await f.local('delete');
   assert.equal(docs.size,0);
   assert.equal(runtime.store.assets.length,0);
+});
+
+test('skipGraph unlinks offline projected Graph, deleteData retains pre-pull pendingDeletes, and chunk enforces cumulative cap', async t=>{
+  const f=await fixture(t); const graph=await localGraph(t);
+  await f.form('/tenants/site-a/samples',{});
+  await f.form('/tenants/site-a/graph',graph.connection);
+  const runtime=f.server.tenants.get('site-a');
+  await runtime.sync.sync();
+  await f.local('configure');
+  await f.run({replace:true});
+  assert.equal(runtime.store.state.pullProjected,false);
+  const sampleDeletes=[...runtime.store.state.pendingDeletes];
+  assert.ok(sampleDeletes.length>0);
+  await f.local('delete');
+  await runtime.sync.sync();
+  assert.equal(graph.docs.size,0);
+  await f.run({consent:true});
+  await runtime.sync.sync();
+  assert.equal(runtime.store.state.pullProjected,true);
+  graph.setOffline(true);
+  assert.equal((await f.form('/tenants/site-a/graph/unlink',{})).status,400);
+  assert.equal((await f.form('/tenants/site-a/graph/unlink',{skipGraph:'yes'})).status,303);
+  assert.equal(runtime.store.state.pullProjected,false);
+  const started=await f.local('begin',{options:{replace:true,files:true,cap:10}});
+  await f.local('chunk',{session:started.session,key:'a'.repeat(32)+'.bin',data:Buffer.from('123456').toString('base64'),reset:true});
+  await assert.rejects(f.local('chunk',{session:started.session,key:'b'.repeat(32)+'.bin',data:Buffer.from('123456').toString('base64'),reset:true}),/cap exceeded/);
+  await f.local('fail',{session:started.session});
 });

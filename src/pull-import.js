@@ -10,18 +10,13 @@ const list = payload => {
   return payload.data;
 };
 const unwrap = payload => payload?.data && !Array.isArray(payload.data) ? payload.data : payload;
-const urls = value => {
-  const found = new Set();
-  const visit = v => { if (typeof v === 'string') for (const match of v.matchAll(/(?:https?:)?\/\/[^\s<>"'\\)]+/gi)) found.add(match[0]); else if (v && typeof v === 'object') Object.values(v).forEach(visit); };
-  visit(value); return found;
-};
 
 /** Checkpoint only incremental sanitized items. Signed URLs and OAuth stay in this process. */
 export async function copyAssets({reader, local, session, checkpoint, tenant, base, files = false, cap = 0}) {
   const stage = checkpoint; stage.links ??= {};
   const folderIds = new Set((stage.folders ?? []).map(folder=>folder.id));
   const doneSet = new Set(stage.done ?? []);
-  const reportKeys = new Set((stage.report ?? []).map(row=>`${row.address}\0${row.reason}`));
+  const reportKeys = new Set((stage.report ?? []).map(row=>`${row.address}\0${row.reason}\0${row.link ?? ''}`));
   let pendingReport = [];
   let pendingLinks = {};
   const prefix = `${base}/i/${tenant}`;
@@ -32,7 +27,7 @@ export async function copyAssets({reader, local, session, checkpoint, tenant, ba
     set:(url,value)=>{ const key = linkId(url); stage.links[key] = value; pendingLinks[key] = value; },
   };
   const reportEntry = (address, reason, extra = {}) => {
-    const dedupe = `${address}\0${reason}`;
+    const dedupe = `${address}\0${reason}\0${extra.link ?? ''}`;
     if (!reportKeys.has(dedupe)) { reportKeys.add(dedupe); pendingReport.push({address,reason,...extra}); }
   };
   const report = (url, reason) => {
@@ -120,14 +115,16 @@ export async function copyAssets({reader, local, session, checkpoint, tenant, ba
           report(primary,`File download unavailable (HTTP ${error.httpStatus})`); inaccessible = true; return null;
         });
         if (size !== null) {
-          asset.fileSize = size; asset.etag = '"'+hash.digest('hex')+'"'; asset.downloaded = true; stage.bytes += size; links.set(primary,address);
-        } else if (!inaccessible) report(primary,'Total file size cap reached');
+          asset.fileSize = size; asset.etag = '"'+hash.digest('hex')+'"'; asset.downloaded = true; stage.bytes += size;
+        } else {
+          await local('chunk',{session,key,data:'',reset:true});
+          if (!inaccessible) report(primary,'Total file size cap reached');
+        }
       }
     } else if (primary) report(primary,'Files were not requested');
     if (!primary) reportEntry(reader.scrub(`asset:${rid}`),'No supported file URL was returned');
     // Known primary URL remains local even for metadata-only copies (local file route returns 404).
     if (primary) links.set(primary,address);
-    for (const url of urls(raw)) if (!links.has(url)) report(url,'File or link is unavailable locally');
     asset.metadata = sanitize(raw);
     return sanitize(asset);
   }

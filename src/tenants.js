@@ -87,7 +87,7 @@ export class TenantRegistry {
     const text = existsSync(this.file) ? readFileSync(this.file,'utf8') : null;
     if (text !== this.loadedText) throw new Error('tenants.json was changed on disk; reload or fix it first');
   }
-  async apply(entries, commit = () => {}) {
+  async apply(entries, commit = () => {}, {skipGraph = false} = {}) {
     for (const runtime of this.runtimes.values()) if (runtime.pull?.active?.expires > Date.now() && JSON.stringify(entries.find(entry=>entry.id===runtime.tenant.id)) !== JSON.stringify(runtime.tenant)) throw new Error('Cancel the active pull before changing instance settings');
     const active = new Set(entries.map(entry => entry.id));
     const removed = this.entries.filter(old => !active.has(old.id));
@@ -111,10 +111,15 @@ export class TenantRegistry {
     for (const runtime of evicted) runtime.busy = true;
     try {
       // Keep the original destination until its client documents have been removed successfully.
-      for (const runtime of relinked) await runtime.pull.removeGraphProjection();
+      for (const runtime of relinked) await runtime.pull.removeGraphProjection({skipGraph});
       for (const runtime of evicted) { await runtime.sync.close(); runtime.store.flush(); }
       for (const move of moves) if (existsSync(move.from)) { renameSync(move.from,move.to); moved.push(move); }
       commit();
+      if (skipGraph) for (const runtime of relinked) {
+        runtime.store.state.pullProjected = false;
+        runtime.store.state.syncedIds = [];
+        runtime.store.changed(false);
+      }
     } catch (error) {
       for (const move of moved.reverse()) renameSync(move.to,move.from);
       for (const runtime of evicted) runtime.sync.closed = false;
@@ -132,7 +137,7 @@ export class TenantRegistry {
     this.entries = entries;
     for (const entry of entries) { const runtime = this.runtimes.get(entry.id); if (runtime) runtime.tenant = entry; }
   }
-  edit(change) {
+  edit(change, {skipGraph = false} = {}) {
     return this.enqueue(async () => {
       if (this.closed) throw new Error('Server is shutting down');
       this.assertDiskUnchanged();
@@ -141,7 +146,7 @@ export class TenantRegistry {
       mkdirSync(dirname(this.file),{recursive:true});
       try {
         writeFileSync(temporary,written);
-        await this.apply(entries, () => { this.assertDiskUnchanged(); renameSync(temporary,this.file); this.loadedText = written; });
+        await this.apply(entries, () => { this.assertDiskUnchanged(); renameSync(temporary,this.file); this.loadedText = written; }, {skipGraph});
       } finally { if (existsSync(temporary)) unlinkSync(temporary); }
     });
   }

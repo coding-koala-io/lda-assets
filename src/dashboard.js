@@ -36,13 +36,13 @@ export function folderOptions(store,selected) {
   return store.state.folders.map(folder=>`<option value="${folder.id}"${folder.id===selected?' selected':''}>${e(folderLabel(store,folder))}</option>`).join('');
 }
 function folderLabel(store,folder) { const names=[folder.name]; let parent=folder.parentId; const seen=new Set([folder.id]); while(parent && !seen.has(parent)){seen.add(parent);const next=store.state.folders.find(f=>f.id===parent);if(!next)break;names.unshift(next.name);parent=next.parentId;} return names.join(' / '); }
-export function filteredAssets(store,params,allowed=[]) {
+export function filteredAssets(store,params,allowed=[],{picker=false}={}) {
   const q = (params.get('q')??'').trim().toLowerCase(); const folder = params.get('folder'); const type = params.get('type');
-  return store.assets.filter(asset=>(!allowed.length || allowed.includes(asset.type)) && (!folder || asset.folderId===folder) && (!type || asset.type===type) && (!q || [asset.title,asset.description,...asset.tags].join(' ').toLowerCase().includes(q)));
+  return store.assets.filter(asset=>(!picker || !asset.isRendition) && (!allowed.length || allowed.includes(asset.type)) && (!folder || asset.folderId===folder) && (!type || asset.type===type) && (!q || [asset.title,asset.description,...asset.tags].join(' ').toLowerCase().includes(q)));
 }
 export function libraryHtml(runtime,params,publicBase,{picker=false,allowed=[],optionString=''}={}) {
   const {tenant,store}=runtime; const base=picker?`/i/${tenant.id}/cloud/library-picker`:tenantPath(tenant.id);
-  const assets=filteredAssets(store,params,allowed);
+  const assets=filteredAssets(store,params,allowed,{picker});
   const thumbnail=asset=>asset.type==='image'?`<img src="${e(fileUrl(tenant,asset,publicBase))}" alt="${e(asset.altText)}" loading="lazy">`:`<span class="file-icon" aria-hidden="true">${asset.type==='video'?'Video':'File'} · ${e(asset.ext.toUpperCase())}</span>`;
   const cards=assets.map(asset=>`<article class="asset-card">${thumbnail(asset)}<div class="caption"><h3>${picker?e(asset.title):link(`${base}/assets/${asset.id}`,asset.title)}</h3><span class="muted">${e(asset.type)} · ${e(asset.tags.join(', '))}</span></div>${picker?`<button type="button" data-asset="${asset.id}" aria-pressed="false" aria-label="Choose ${e(asset.title)}">Choose asset</button>`:''}</article>`).join('');
   const queryFor=folder=>{const query=new URLSearchParams(params);if(folder)query.set('folder',folder);else query.delete('folder');return base+'?'+query+(picker?'':'#assets');};

@@ -593,4 +593,84 @@ test('inaccessible parent folder fails fast, null expires_in defaults safely, sp
   assert.equal(poster.type, 'image');
   assert.equal(poster.downloaded, true);
   assert.ok(runtime.store.state.pull.report.some(row => /redirected \(HTTP 302\)/.test(row.reason)));
+  const pickerHtml = (await f.request('/i/site-a/cloud/library-picker')).data;
+  assert.match(pickerHtml, /Demo video/);
+  assert.doesNotMatch(pickerHtml, /Poster/);
+});
+
+test('signed URLs with parentheses or apostrophes never leak secrets, AC//DC text stays intact, unsupported asset types report and skip, and 429 refreshes expired OAuth tokens', async t=>{
+  const f = await fixture(t);
+  await f.local('configure');
+  let clock = 1000;
+  let tokenCount = 0;
+  const edgeReader = new CmpReader({
+    ...f.readerOptions,
+    now: () => clock,
+    wait: async ms => { clock += ms; },
+    fetchImpl: async (url, init) => {
+      const path = new URL(url).pathname;
+      if (path === '/oauth/token') {
+        tokenCount++;
+        return Response.json({access_token: `${access}-${tokenCount}`, refresh_token: rotated, expires_in: 60});
+      }
+      if (path === '/v3/folders' && init?.headers?.Authorization === `Bearer ${access}-1`) {
+        return new Response('', {status: 429, headers: {'Retry-After': '45'}});
+      }
+      if (path === '/v3/folders') {
+        assert.equal(init?.headers?.Authorization, `Bearer ${access}-2`, '429 retry past expiry must re-authenticate');
+        return Response.json({data: [{id: 'f1', name: 'AC//DC Folder', parent_folder_id: null}], total_count: 1});
+      }
+      if (path === '/v3/assets') {
+        return Response.json({data: [
+          {id: 'art-1', type: 'article', title: 'Skipped article'},
+          {id: 'bad-type', type: 'https://images.cmp.optimizely.com/type?sig=synthetic-type-secret', title: 'Weird type'},
+          {id: 'img-1', type: 'image', title: 'AC//DC live', folder_id: 'f1', mime_type: 'image/jpeg', file_extension: 'jpg'},
+        ], total_count: 3});
+      }
+      if (path === '/v3/images/img-1') {
+        return Response.json({
+          id: 'img-1', type: 'image', title: 'AC//DC live', folder_id: 'f1', mime_type: 'image/jpeg', file_extension: 'jpg',
+          description: [
+            `Markdown (https://images.cmp.optimizely.com/a/photo(1).jpg?sig=synthetic-paren-secret)**bold**`,
+            `<a href='https://images.cmp.optimizely.com/a/o'connor.jpg?sig=synthetic-quote-secret'>x</a>`,
+            `<img src='${f.remote}/media/asset-two'/>`,
+            `[${'a'}](${f.remote}/media/asset-two)[${'b'}](https://images.cmp.optimizely.com/a/two.jpg?sig=synthetic-adj-secret)`,
+            `ftp://u:synthetic-ftp-secret@files.example.com/a.zip wss://feed.example.com/s?token=synthetic-wss-secret`,
+            `&quot;//my_bucket.s3.amazonaws.com/a.jpg?sig=synthetic-entity-secret&quot;`,
+          ].join(' '),
+          url: `${f.remote}/media/asset-two`,
+        });
+      }
+      if (/\/fields$|\/renditions$/.test(path)) return Response.json({data: []});
+      return localFetch(url, init);
+    },
+  });
+  await runPull({local: f.local, reader: edgeReader, tenant: 'site-a', options: {consent: true, replace: true}, output() {}});
+  const runtime = f.server.tenants.get('site-a');
+  runtime.store.flush();
+  const copied = runtime.store.assets.find(a => a.remoteId === 'img-1');
+  assert.equal(copied.title, 'AC//DC live');
+  assert.equal(copied.description.includes('**bold**'), true);
+  assert.equal(copied.description.includes(`src='${f.base}/i/site-a/files/${copied.id}.jpg'/>`), true);
+  assert.equal(runtime.store.folder(copied.folderId).name, 'AC//DC Folder');
+  assert.ok(runtime.store.state.pull.report.some(row => /Unsupported remote asset type \(article\)/.test(row.reason)));
+  assert.ok(runtime.store.state.pull.report.some(row => /Unsupported remote asset type \(unrecognized\)/.test(row.reason)));
+  assert.equal(runtime.store.state.pull.count, 1);
+  for (const file of allFiles(f.root)) {
+    const content = readFileSync(file, 'utf8');
+    for (const secret of ['synthetic-paren-secret', 'synthetic-quote-secret', 'synthetic-adj-secret', 'synthetic-ftp-secret', 'synthetic-wss-secret', 'synthetic-entity-secret', 'synthetic-type-secret']) {
+      assert.equal(content.includes(secret), false, `${secret} leaked in ${file}`);
+    }
+  }
+
+  for (const secretKey of ['SIGNATURE', 'TOKEN', 'API_KEY', 'apikey', 'authorization', 'authtoken', 'tokenId', 'X-AMZ-SIGNATURE', 'uploadSig']) {
+    const secReader = new CmpReader({vault: f.vault, target: f.target, api: `${f.remote}/v3`, tokenUrl: `${f.remote}/oauth/token`, testRemote: true, interval: 0});
+    assert.equal(secReader.registerDownload(`https://images.cmp.optimizely.com/f.jpg?${secretKey}=secret-val-123`), true);
+    assert.equal(secReader.downloadSecrets.get(`https://images.cmp.optimizely.com/f.jpg?${secretKey}=secret-val-123`).length > 0, true, `${secretKey} must be tracked as secret`);
+  }
+  for (const safeKey of ['author', 'AUTHOR', 'keywords', 'monkey', 'design']) {
+    const safeReader = new CmpReader({vault: f.vault, target: f.target, api: `${f.remote}/v3`, tokenUrl: `${f.remote}/oauth/token`, testRemote: true, interval: 0});
+    assert.equal(safeReader.registerDownload(`https://images.cmp.optimizely.com/f.jpg?${safeKey}=harmless-value`), true);
+    assert.equal(safeReader.downloadSecrets.get(`https://images.cmp.optimizely.com/f.jpg?${safeKey}=harmless-value`).length, 0, `${safeKey} must not false-trigger secret scan`);
+  }
 });

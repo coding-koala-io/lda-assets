@@ -122,7 +122,7 @@ export class PullSession {
     }
     this.reportKeys = new Set(this.stage.report.map(reportKey));
     this.active = {id:randomBytes(24).toString('hex'),expires:Date.now()+30000};
-    this.record('started',this.stage.done.length);
+    this.record('started',this.stage.assets.filter(a=>!a.isRendition).length);
     const clientCheckpoint = {base,signature,done:this.stage.done,bytes:this.stage.bytes,offset:this.stage.offset,folderOffset:this.stage.folderOffset,foldersDone:this.stage.foldersDone,folders:this.stage.folders,assets:[],report:[],links:this.stage.links};
     return {session:this.active.id,checkpoint:clientCheckpoint,remote:this.runtime.tenant.pull};
   }
@@ -222,7 +222,7 @@ export class PullSession {
           await fsp.rename(staged,published); moved.push(key);
         }
         ensureUnchanged();
-        next.pull = {source:SOURCE,at:this.nowIso(),count:this.stage.done.length,result:'success',report:finishedReport};
+        next.pull = {source:SOURCE,at:this.nowIso(),count:this.stage.assets.filter(a=>!a.isRendition).length,result:'success',report:finishedReport};
         next.pull.fingerprint = fingerprint({assets:next.assets,state:next});
         store.replaceState(next);
       } catch (error) {
@@ -238,7 +238,7 @@ export class PullSession {
       return next.pull;
     } finally { this.runtime.busy = false; }
   }
-  fail(session) { this.check(session); this.active = null; this.record('failed',this.stage.done.length); return {ok:true}; }
+  fail(session) { this.check(session); this.active = null; this.record('failed',this.stage.assets.filter(a=>!a.isRendition).length); return {ok:true}; }
   async removeGraphProjection({skipGraph = false} = {}) {
     if (skipGraph || !this.runtime.tenant.graph?.gatewayAddress) return;
     if (!this.runtime.store.state.pullProjected) return;

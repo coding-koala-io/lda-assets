@@ -8,7 +8,10 @@ export class PullError extends Error {
 }
 const assetPath = /^\/(?:images|videos|raw-files|renditions)\/[A-Za-z0-9_-]{1,200}$/;
 const extrasPath = /^\/assets\/[A-Za-z0-9_-]{1,200}\/(?:fields|renditions)$/;
-const secretParamName = /(?:sig|signature|token|secret|key|auth|credential|password|jwt|hmac)/i;
+const isSecretParam = name =>
+  /(?:signature|token|secret|credential|password|passwd|authorization|apikey|accesskey|authkey|jwt|hmac)/i.test(name) ||
+  /(?:^|[_.-])(?:sig|key|auth)(?:$|[_.-])/i.test(name) ||
+  /(?:[a-z0-9](?:Sig|Key|Auth)|^(?:sig|key|auth)[A-Z0-9])/.test(name);
 
 /** The only outbound boundary. Redirects are refused; binary GETs never carry OAuth. */
 export class CmpReader {
@@ -60,6 +63,10 @@ export class CmpReader {
     if (!this.allow(method, url, body, kind)) throw new PullError('Request blocked by the remote read allowlist', 'allowlist');
     for (let attempt = 0; attempt < 3; attempt++) {
       while (this.next > this.now()) await this.wait(Math.min(60000,this.next-this.now()));
+      if (kind === 'api' && this.expires !== undefined && this.now() >= this.expires) {
+        await this.authenticate();
+        while (this.next > this.now()) await this.wait(Math.min(60000,this.next-this.now()));
+      }
       this.next = this.now() + this.interval;
       const controller = new AbortController();
       let stallTimer = setTimeout(() => controller.abort(new Error('Remote stall timeout')), this.timeout);
@@ -123,7 +130,7 @@ export class CmpReader {
     const perUrlBytes = [];
     if (u.search) {
       for (const [key, param] of u.searchParams) {
-        if (secretParamName.test(key) && param.length >= 6) {
+        if (isSecretParam(key) && param.length >= 6) {
           for (const variant of [param, encodeURIComponent(param), Buffer.from(param).toString('base64')]) {
             perUrlBytes.push(Buffer.from(variant));
           }

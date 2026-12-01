@@ -115,7 +115,7 @@ Moving a site from CMS 12? Coding Koala also offers a paid readiness review: [Re
    ```
 
    Open <http://localhost:8083/>. There are no runtime dependencies.
-3. **Create and prepare an instance.** Enter a name under **New instance**. On its page, fill in **Graph link** with the gateway address (default `http://localhost:8082`) and that Graph instance's push `appKey` and `secret`. Upload files or click **Add sample assets**, then **Sync all to Graph now**. **Check DAM visibility** must show **yes**.
+3. **Create and prepare an instance.** Enter a name under **New instance**. On its page, fill in **Graph link** with the gateway address (default `http://127.0.0.1:8082`) and that Graph instance's push `appKey` and `secret`. Upload files or click **Add sample assets**, then **Sync all to Graph now**. **Check DAM visibility** must show **yes**.
 4. **Connect the CMS.** Copy the instance's **Connect** snippet into `appsettings.Development.json`. Its shape is:
 
    ```json

@@ -46,10 +46,10 @@ Graph link credentials are independent of CMP credentials. Every Graph request u
 
 `PUT /api/content/v3/types?id=cmp` supplies a model with empty propertyTypes and these content types:
 
-- `cmp_Asset`: abstract, inherits `_Item`, defines Id, Url, Title, Description, AltText, MimeType, CreatedAt, ModifiedAt.
+- `cmp_Asset`: abstract, inherits `_Item`, defines Id, Url, Title, Description, AltText, MimeType, CreatedAt, ModifiedAt, RemoteId, ParentAssetId, and non-indexed PullMetadata.
 - `cmp_PublicImageAsset` and `cmp_PublicImageAssetRendition`: inherit cmp_Asset and `_ImageItem`, define Width and Height.
-- `cmp_PublicVideoAsset`: inherits cmp_Asset and `_AssetItem`, defines Width and Height.
-- `cmp_PublicRawFileAsset` and `cmp_PublicVideoAssetRendition`: inherit cmp_Asset and `_AssetItem`.
+- `cmp_PublicVideoAsset` and `cmp_PublicVideoAssetRendition`: inherit cmp_Asset and `_AssetItem`, define Width and Height.
+- `cmp_PublicRawFileAsset`: inherits cmp_Asset and `_AssetItem`.
 
 The stream at `POST /_stream` uses `application/x-ndjson`, with an index action followed by its document. Deletes occupy one line without a source document:
 

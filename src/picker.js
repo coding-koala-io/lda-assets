@@ -12,7 +12,7 @@ export function pickerHtml(runtime, params, publicBase) {
   const encoded = params.get('pickerOptions') ?? '';
   const options = pickerOptions(encoded);
   const allowed = Array.isArray(options.assetTypes) ? options.assetTypes.filter(type => ['image', 'video', 'raw_file'].includes(type)) : [];
-  const assets = runtime.store.assets.filter(asset => !allowed.length || allowed.includes(asset.type)).map(asset => ({
+  const assets = runtime.store.assets.filter(asset => !asset.isRendition && (!allowed.length || allowed.includes(asset.type))).map(asset => ({
     id: asset.id, url: fileUrl(runtime.tenant, asset, publicBase), title: asset.title, type: asset.type
   }));
   const requested = (params.get('selection') ?? '').split(',');

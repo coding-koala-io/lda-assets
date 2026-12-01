@@ -251,6 +251,14 @@ Install does not read the old service's settings, so also pass `-Port <n>` if th
 - A linked Graph gateway must support the `cmp` source, media interfaces and public asset visibility. Sync before starting the CMS. Changing the linked Graph gateway does not purge the former gateway; remove its documents before relinking if needed.
 - File writes and metadata writes are individually atomic, not a transaction across a filesystem crash. Small local libraries are intended; file reads and JSON snapshots run in-process.
 
+## Not supported yet
+
+These features are not supported in LDA Local Assets:
+
+- **Editor DAM library view:** not supported (the configured library address returns HTTP `404`).
+- **Image renditions on CMS 13.3:** not supported (untested; requires a CMS 13.4 site to test, and no local resizing or rendition generation is performed).
+- **Cloud-only services (outside the scope of a local tool):** Graph Portal, Find account setup, and Personalized Search are not supported.
+
 ## Files
 
 `src/server.js` owns HTTP dispatch and CLI shutdown. `product.js` holds the product name and version (read from `package.json`); `product-ui.js` and `about.js` provide the banner, footer and about pages. `tenants.js` handles configuration and instance runtimes; `tenant-create.js` generates credentials. `store.js` persists assets/folders/usage and file bytes. `multipart.js` parses uploads; `dimensions.js` reads image headers. `graph-sync.js` pushes models/documents and records failures. `dashboard.js`, `dashboard-style.js` and `dashboard-routes.js` provide administration; `picker.js` serves the popup. `cms-settings.js` builds CMS snippets; `admin-access.js` checks browser administration; `request-log.js` handles rotated redacted logs. `scripts/` contains Windows service tooling and the release build (`build-release.mjs`, `release-notes.mjs`); `test/` contains synthetic protocol, media, admin, persistence, synchronization and mocked service tests.

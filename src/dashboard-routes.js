@@ -1,9 +1,10 @@
 import {generateTenant} from './tenant-create.js';
 import {constantEqual} from './tenants.js';
 import {parseMultipart} from './multipart.js';
-import {fail} from './http-utils.js';
+import {fail,parseJson} from './http-utils.js';
 import {ADMIN_PAGE_HEADERS} from './page-security.js';
 import {aboutPage} from './about.js';
+import {assertPullGraphAddress} from './graph-sync.js';
 import {dashboardHtml, tenantHtml, tenantEditHtml, tenantPath, assetHtml, confirmationHtml, requestHtml} from './dashboard.js';
 
 function samples() {
@@ -20,7 +21,7 @@ export async function handleDashboard({aboutRoot,path,method,url,bytes,headers,r
   let values={};let upload;
   if(method==='POST'){
     if((headers['content-type']??'').startsWith('multipart/form-data')){upload=parseMultipart(bytes,headers['content-type']);values=upload.fields;}
-    else values=Object.fromEntries(new URLSearchParams(bytes.toString('utf8')));
+    else values=(headers['content-type']??'').startsWith('application/json') && path.includes('/pull/') ? parseJson(bytes.toString('utf8')) : Object.fromEntries(new URLSearchParams(bytes.toString('utf8')));
     if(!values.csrf||!constantEqual(values.csrf,token))throw fail('Invalid or missing CSRF token',403);
     if(runtime?.busy||runtime&&!registry.find(runtime.tenant.id))throw fail('Instance storage maintenance in progress',503);
   }
@@ -31,6 +32,32 @@ export async function handleDashboard({aboutRoot,path,method,url,bytes,headers,r
   }
   if(!runtime)return false;
   const {tenant,store}=runtime;const base=tenantPath(tenant.id);const route=path.slice(base.length)||'/';
+  if (route.startsWith('/pull/')) {
+    if (route!=='/pull/delete') runtime.pull.guard();
+    if (method==='GET' && route==='/pull/status') return send(200,runtime.pull.status());
+    if (method==='POST') {
+      const action=route.slice('/pull/'.length);
+      if (action==='configure') {
+        await registry.edit(entries=>entries.map(entry=>entry.id===tenant.id?{...entry,pull:{service:'cmp',credentialTarget:`LDA/Assets/${tenant.id}`}}:entry));
+        return send(200,{ok:true});
+      }
+      if (action==='instructions') return redirect(base+'?flash='+encodeURIComponent(tenant.pull?'Run npm run pull -- run '+tenant.id+' in your developer shell.':'no remote set')+'#pull');
+      if (action==='begin') return send(200,await runtime.pull.begin(values.options));
+      if (action==='heartbeat') return send(200,runtime.pull.heartbeat(values.session));
+      if (action==='save') return send(200,await runtime.pull.save(values.session,values));
+      if (action==='chunk') return send(200,await runtime.pull.chunk(values.session,values.key,values.data,values.reset));
+      if (action==='commit') return send(200,await runtime.pull.commit(values.session,values));
+      if (action==='fail') return send(200,await runtime.pull.fail(values.session));
+      if (action==='delete') {
+        const jsonRequest=(headers['content-type']??'').startsWith('application/json');
+        if (!jsonRequest && !constantEqual(values.confirmation,tenant.id)) throw fail('Type the instance ID to confirm');
+        const skipGraph=values.skipGraph===true||values.skipGraph==='yes';
+        const deleted=await runtime.pull.deleteData({skipGraph});
+        return jsonRequest?send(200,deleted):redirect(base+'?flash='+encodeURIComponent('Pulled data deleted')+'#pull');
+      }
+    }
+    return false;
+  }
   if(method==='GET'){
     if(route==='/')return html(tenantHtml(runtime,registry,token,publicBase,url.searchParams));
     if(route==='/edit')return html(tenantEditHtml(tenant,token));
@@ -43,11 +70,15 @@ export async function handleDashboard({aboutRoot,path,method,url,bytes,headers,r
   if(method!=='POST')return false;
   const done=(message,section='assets')=>redirect(base+'?flash='+encodeURIComponent(message)+'#'+section);
   if(route==='/edit'){
+    if (tenant.pull && values.id!==tenant.id) throw fail('A configured pull keeps its instance ID because the Windows credential entry uses it. Create a new instance to use another ID.');
     if(values.id!==tenant.id&&values.clientId!==tenant.clientId)throw fail('Keep clientId unchanged while renaming the instance ID');
     await registry.edit(entries=>entries.map(entry=>entry.id===tenant.id?{...entry,id:values.id,name:values.name,clientId:values.clientId,clientSecret:values.clientSecret}:entry));
     return redirect(tenantPath(values.id)+'?flash='+encodeURIComponent('Instance saved. Update the CMS settings if its ID or credentials changed.')+'#connect');
   }
   if(route==='/graph'||route==='/graph/unlink'){
+    if ((tenant.pull || store.state.pull) && route==='/graph') {
+      try { assertPullGraphAddress(values.gatewayAddress); } catch (error) { throw fail(error.message); }
+    }
     await registry.edit(entries=>entries.map(entry=>entry.id===tenant.id?{...entry,graph:route.endsWith('unlink')?{}:{gatewayAddress:values.gatewayAddress,appKey:values.appKey,secret:values.secret}}:entry));
     if(route==='/graph')runtime.sync.schedule();return done(route.endsWith('unlink')?'Graph link removed':'Graph link saved','graph-link');
   }
@@ -71,7 +102,7 @@ export async function handleDashboard({aboutRoot,path,method,url,bytes,headers,r
     runtime.sync.schedule();return asset[2]==='delete'?done('Asset deleted'):redirect(base+'/assets/'+current.id);
   }
   if(route==='/confirm'){
-    if(!['clear','delete'].includes(values.action))throw fail('Unknown confirmation action');
+    if(!['clear','delete','pull-delete'].includes(values.action))throw fail('Unknown confirmation action');
     return html(confirmationHtml(runtime,token,values.action));
   }
   if(route==='/clear'||route==='/delete'){

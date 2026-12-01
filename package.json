@@ -13,6 +13,7 @@
   "bugs": "https://github.com/coding-koala-io/lda-assets/issues",
   "scripts": {
     "start": "node src/server.js",
+    "pull": "node src/pull-cli.js",
     "test": "node --test test/*.test.js",
     "screenshots": "node scripts/screenshots.mjs",
     "release:build": "node scripts/build-release.mjs",

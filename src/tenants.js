@@ -3,8 +3,9 @@ import {resolve, join, dirname, basename} from 'node:path';
 import {randomUUID, timingSafeEqual} from 'node:crypto';
 import {Store} from './store.js';
 import {RequestLog} from './request-log.js';
-import {GraphSync} from './graph-sync.js';
+import {GraphSync, assertPullGraphAddress} from './graph-sync.js';
 import {product} from './product.js';
+import {PullSession} from './pull-session.js';
 
 export const loopback = host => /^(localhost|\[?::1\]?|127(?:\.\d{1,3}){3}|::ffff:127(?:\.\d{1,3}){3})$/i.test(host);
 export const constantEqual = (a, b) => {
@@ -39,7 +40,11 @@ export function validateTenants(input) {
       catch { fail('invalid Graph gateway URL'); }
       if (!/^[A-Za-z0-9._~-]{1,200}$/.test(graph.appKey) || !graph.secret.trim() || graph.secret !== graph.secret.trim()) fail('invalid Graph credentials');
     }
-    return {id:entry.id, name:entry.name.trim(), clientId:entry.clientId, clientSecret:entry.clientSecret, graph:linked.length ? {...graph, gatewayAddress:graph.gatewayAddress.replace(/\/$/,'')} : {}};
+    if (entry.pull != null && (entry.pull.service !== 'cmp' || entry.pull.credentialTarget !== `LDA/Assets/${entry.id}` || Object.keys(entry.pull).sort().join(',') !== 'credentialTarget,service')) fail('invalid pull configuration; remote credentials belong only in Windows Credential Manager');
+    if (entry.pull && linked.length) {
+      try { assertPullGraphAddress(graph.gatewayAddress); } catch { fail('pulled instance requires a 127.0.0.1 Graph gateway URL'); }
+    }
+    return {id:entry.id, name:entry.name.trim(), clientId:entry.clientId, clientSecret:entry.clientSecret, graph:linked.length ? {...graph, gatewayAddress:graph.gatewayAddress.replace(/\/$/,'')} : {},...(entry.pull ? {pull:entry.pull} : {})};
   });
 }
 
@@ -73,6 +78,7 @@ export class TenantRegistry {
     if (!runtime) {
       runtime = {tenant, store:new Store({dataDir:this.folder(this.config.dataDir,id), logger:this.logger}), log:new RequestLog(this.folder(this.config.logDir,id),this.logger)};
       runtime.sync = new GraphSync(runtime, this.publicBase, this.config.syncOptions); runtime.log.load(); this.runtimes.set(id,runtime);
+      runtime.pull = new PullSession(runtime,this.config);
     }
     return runtime;
   }
@@ -82,6 +88,7 @@ export class TenantRegistry {
     if (text !== this.loadedText) throw new Error('tenants.json was changed on disk; reload or fix it first');
   }
   async apply(entries, commit = () => {}) {
+    for (const runtime of this.runtimes.values()) if (runtime.pull?.active?.expires > Date.now() && JSON.stringify(entries.find(entry=>entry.id===runtime.tenant.id)) !== JSON.stringify(runtime.tenant)) throw new Error('Cancel the active pull before changing instance settings');
     const active = new Set(entries.map(entry => entry.id));
     const removed = this.entries.filter(old => !active.has(old.id));
     const renames = removed.map(old => ({old,next:entries.find(next => !this.find(next.id) && next.clientId === old.clientId)})).filter(pair => pair.next);
@@ -90,9 +97,21 @@ export class TenantRegistry {
       if (dirname(move.from) !== move.root || dirname(move.to) !== move.root) throw new Error('Unsafe instance path');
       if (existsSync(move.to)) throw new Error('Cannot rename instance: target folder already exists');
     }
+    // Only unlinking or moving to another Graph destination requires cleaning the old target;
+    // rotating the secret on the same gatewayAddress + appKey lets developers fix broken credentials.
+    const relinked = this.entries.filter(old => {
+      const next = entries.find(entry => entry.id === old.id);
+      if (!next || JSON.stringify(next.graph) === JSON.stringify(old.graph)) return false;
+      const sameTarget = Boolean(next.graph?.gatewayAddress && next.graph.gatewayAddress === old.graph?.gatewayAddress && next.graph.appKey === old.graph?.appKey);
+      return !sameTarget;
+    }).map(old => this.get(old.id)).filter(runtime => runtime.store.state.pull && runtime.tenant.graph?.gatewayAddress);
+    for (const runtime of relinked) if (runtime.busy) throw new Error('Instance storage maintenance in progress');
     const evicted = removed.map(entry => this.runtimes.get(entry.id)).filter(Boolean); const moved = [];
+    for (const runtime of relinked) runtime.busy = true;
     for (const runtime of evicted) runtime.busy = true;
     try {
+      // Keep the original destination until its client documents have been removed successfully.
+      for (const runtime of relinked) await runtime.pull.removeGraphProjection();
       for (const runtime of evicted) { await runtime.sync.close(); runtime.store.flush(); }
       for (const move of moves) if (existsSync(move.from)) { renameSync(move.from,move.to); moved.push(move); }
       commit();
@@ -100,12 +119,13 @@ export class TenantRegistry {
       for (const move of moved.reverse()) renameSync(move.to,move.from);
       for (const runtime of evicted) runtime.sync.closed = false;
       throw error;
-    } finally { for (const runtime of evicted) runtime.busy = false; }
+    } finally { for (const runtime of [...evicted,...relinked]) runtime.busy = false; }
     for (const old of removed) {
       const runtime = this.runtimes.get(old.id); this.runtimes.delete(old.id); if (!runtime) continue;
       const renamed = renames.find(pair => pair.old.id === old.id);
       if (renamed) {
         runtime.tenant = renamed.next; runtime.store.dataDir = this.folder(this.config.dataDir,renamed.next.id); runtime.log.dir = this.folder(this.config.logDir,renamed.next.id);
+        runtime.pull = new PullSession(runtime,this.config);
         runtime.sync.closed = false; this.runtimes.set(renamed.next.id,runtime); runtime.sync.schedule();
       } else runtime.log.disabled = true;
     }

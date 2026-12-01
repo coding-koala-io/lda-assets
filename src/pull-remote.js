@@ -106,8 +106,9 @@ export class CmpReader {
       catch { if (attempt === 0) await this.wait(50); }
     }
     if (!stored) throw new PullError('Cannot save the rotated refresh token in Windows Credential Manager; pull stopped');
-    const ttl = Number(token.expires_in);
-    this.access = token.access_token; this.expires = this.now() + Math.max(1, (Number.isFinite(ttl) ? ttl : 300) - 30)*1000;
+    const rawTtl = token.expires_in;
+    const ttl = rawTtl == null || rawTtl === '' ? 300 : Number(rawTtl);
+    this.access = token.access_token; this.expires = this.now() + Math.max(1, (Number.isFinite(ttl) && ttl > 0 ? ttl : 300) - 30)*1000;
   }
   async get(path) {
     if (!this.access || this.now() >= this.expires) await this.authenticate();
@@ -147,10 +148,17 @@ export class CmpReader {
         if (size > limit) { return null; }
         const combined = Buffer.concat([tail,bytes]);
         if (secretBytes.some(secret=>combined.includes(secret))) throw new PullError('Remote file contains a credential value; pull stopped');
-        tail = combined.subarray(Math.max(0,combined.length-overlap));
-        // Pause remote stall timer while forwarding bytes over local IPC.
+        const emitLen = Math.max(0, combined.length - overlap);
+        if (emitLen > 0) {
+          pauseStall();
+          await chunk(combined.subarray(0, emitLen));
+          resetStall();
+        }
+        tail = Buffer.from(combined.subarray(emitLen));
+      }
+      if (tail.length > 0) {
         pauseStall();
-        await chunk(Buffer.from(bytes));
+        await chunk(tail);
         resetStall();
       }
       return size;

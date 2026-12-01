@@ -540,3 +540,50 @@ test('skipGraph unlinks offline projected Graph, deleteData retains pre-pull pen
   await assert.rejects(f.local('chunk',{session:started.session,key:'b'.repeat(32)+'.bin',data:Buffer.from('123456').toString('base64'),reset:true}),/cap exceeded/);
   await f.local('fail',{session:started.session});
 });
+
+test('inaccessible parent folder fails fast, null expires_in defaults safely, split secret never reaches staging, and video poster rendition keeps image type', async t=>{
+  const f=await fixture(t);
+  await f.local('configure');
+  f.setBinary('secret');
+  await assert.rejects(f.run({consent:true,files:true,cap:10000}),/credential/);
+  const runtime=f.server.tenants.get('site-a');
+  const stageFilesDir=join(runtime.pull.dir,'files');
+  if (fs.existsSync(stageFilesDir)) {
+    for (const file of fs.readdirSync(stageFilesDir)) {
+      assert.equal(fs.readFileSync(join(stageFilesDir,file),'utf8'), '');
+    }
+  }
+  f.setBinary('');
+  const makeCustomReader = ({folders, assets, details, renditions, tokenExpires = null}) => new CmpReader({
+    ...f.readerOptions,
+    fetchImpl: async (url, init) => {
+      const path = new URL(url).pathname;
+      if (path === '/oauth/token') return Response.json({access_token: access, refresh_token: rotated, expires_in: tokenExpires});
+      if (path === '/v3/folders') return Response.json({data: folders, total_count: folders.length});
+      if (path === '/v3/assets') return Response.json({data: assets, total_count: assets.length});
+      if (details[path]) return Response.json(details[path]);
+      if (/\/fields$/.test(path)) return Response.json({data: []});
+      if (/\/renditions$/.test(path)) return Response.json({data: renditions});
+      return localFetch(url, init);
+    },
+  });
+  const orphanReader = makeCustomReader({
+    folders: [{id: 'orphan-folder', name: 'Orphan', parent_folder_id: 'missing-parent'}],
+    assets: [], details: {}, renditions: [],
+  });
+  await assert.rejects(runPull({local: f.local, reader: orphanReader, tenant: 'site-a', options: {consent: true}, output() {}}), /inaccessible parent folder/);
+  const videoReader = makeCustomReader({
+    folders: [{id: 'root-f', name: 'RootF', parent_folder_id: null}],
+    assets: [{id: 'video-one', type: 'video', title: 'Demo video', folder_id: 'root-f', mime_type: 'video/mp4', file_extension: 'mp4', file_size: 18}],
+    details: {
+      '/v3/videos/video-one': {id: 'video-one', type: 'video', title: 'Demo video', folder_id: 'root-f', mime_type: 'video/mp4', file_extension: 'mp4', file_size: 18, url: `${f.remote}/media/asset-two`},
+      '/v3/renditions/poster-one': {id: 'poster-one', title: 'Poster', mime_type: 'image/jpeg', file_extension: 'jpg', file_size: 18, url: `${f.remote}/media/asset-two`},
+    },
+    renditions: [{id: 'poster-one'}],
+    tokenExpires: null,
+  });
+  await runPull({local: f.local, reader: videoReader, tenant: 'site-a', options: {consent: true}, output() {}});
+  assert.ok(videoReader.expires - Date.now() > 200000);
+  const poster = runtime.store.assets.find(a => a.remoteId === 'poster-one');
+  assert.equal(poster.type, 'image');
+});

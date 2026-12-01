@@ -89,7 +89,7 @@ export class PullSession {
   }
   history() { return existsSync(this.audit) ? JSON.parse(readFileSync(this.audit,'utf8')) : []; }
   record(result, count = 0) {
-    atomic(this.audit, [...this.history(),{source:SOURCE,at:this.nowIso(),count,result}]);
+    atomic(this.audit, [...this.history(),{source:SOURCE,at:this.nowIso(),count,result}].slice(-200));
   }
   cleanStage() {
     const target = resolve(this.dir);
@@ -246,7 +246,7 @@ export class PullSession {
     if (result.error) {
       const detail = result.status === 401 || result.status === 403
         ? `Local Graph rejected the configured credentials (HTTP ${result.status}). Save the updated secret in Graph link first, or use Skip Local Graph cleanup if that Graph tenant was reset.`
-        : `Cannot remove copied documents from Local Graph. Start that local tool and retry, or run npm run pull -- delete ${this.runtime.tenant.id} --skip-graph after clearing that Graph tenant.`;
+        : `Cannot remove copied documents from Local Graph. Start that local tool and retry, use Skip Local Graph cleanup if that Graph tenant was already removed or reset, or run npm run pull -- delete ${this.runtime.tenant.id} --skip-graph.`;
       throw new PullError(detail);
     }
   }

@@ -1,5 +1,6 @@
 import {createHash, randomBytes} from 'node:crypto';
 import {PullError} from './pull-remote.js';
+import {reportKey} from './pull-session.js';
 const localId = (kind, value) => createHash('sha256').update(`${kind}:${value}`).digest('hex').slice(0,32);
 const remoteId = value => {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(value)) throw new PullError('Invalid remote identity');
@@ -13,10 +14,10 @@ const unwrap = payload => payload?.data && !Array.isArray(payload.data) ? payloa
 
 /** Checkpoint only incremental sanitized items. Signed URLs and OAuth stay in this process. */
 export async function copyAssets({reader, local, session, checkpoint, tenant, base, files = false, cap = 0}) {
-  const stage = checkpoint; stage.links ??= {};
-  const folderIds = new Set((stage.folders ?? []).map(folder=>folder.id));
+  const stage = checkpoint; stage.links ??= {}; stage.folders ??= [];
+  const folderIds = new Set(stage.folders.map(folder=>folder.id));
   const doneSet = new Set(stage.done ?? []);
-  const reportKeys = new Set((stage.report ?? []).map(row=>`${row.address}\0${row.reason}\0${row.link ?? ''}`));
+  const reportKeys = new Set((stage.report ?? []).map(reportKey));
   let pendingReport = [];
   let pendingLinks = {};
   const prefix = `${base}/i/${tenant}`;
@@ -27,8 +28,9 @@ export async function copyAssets({reader, local, session, checkpoint, tenant, ba
     set:(url,value)=>{ const key = linkId(url); stage.links[key] = value; pendingLinks[key] = value; },
   };
   const reportEntry = (address, reason, extra = {}) => {
-    const dedupe = `${address}\0${reason}\0${extra.link ?? ''}`;
-    if (!reportKeys.has(dedupe)) { reportKeys.add(dedupe); pendingReport.push({address,reason,...extra}); }
+    const row = {address, reason, ...extra};
+    const dedupe = reportKey(row);
+    if (!reportKeys.has(dedupe)) { reportKeys.add(dedupe); pendingReport.push(row); }
   };
   const report = (url, reason) => {
     let address = 'unrecognized address';
@@ -77,10 +79,11 @@ export async function copyAssets({reader, local, session, checkpoint, tenant, ba
       const more = Number.isSafeInteger(total) ? offset < total : Boolean(payload.pagination?.next) || rows.length === 100;
       if (more && !rows.length) throw new PullError('Remote folder pagination is incomplete');
       stage.foldersDone = !more;
+      stage.folders.push(...addedFolders);
       await flushDelta({folders:addedFolders});
       if (!more) break;
     }
-    for (const folder of stage.folders ?? []) {
+    for (const folder of stage.folders) {
       if (folder.parentId && !folderIds.has(folder.parentId)) throw new PullError('A folder refers to an inaccessible parent folder');
     }
   }
@@ -88,7 +91,8 @@ export async function copyAssets({reader, local, session, checkpoint, tenant, ba
     const rid = remoteId(raw.id); const id = randomBytes(16).toString('hex');
     const ext = /^[a-z0-9]{1,12}$/i.test(raw.file_extension ?? '') ? raw.file_extension.toLowerCase() : 'bin';
     const mime = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(raw.mime_type ?? '') ? raw.mime_type : 'application/octet-stream';
-    const type = parent?.type ?? raw.type;
+    const inferredMimeType = mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : null;
+    const type = raw.type ?? (parent ? (inferredMimeType ?? parent.type) : null);
     if (!['image','video','raw_file'].includes(type)) throw new PullError('Remote asset type is unsupported; last good copy retained');
     const res = raw.image_resolution ?? raw.video_resolution ?? raw.resolution;
     const width = Number.isFinite(res?.width) ? res.width : Number.isFinite(raw.width) ? raw.width : undefined;
@@ -113,7 +117,8 @@ export async function copyAssets({reader, local, session, checkpoint, tenant, ba
         const size = await reader.file(primary, cap-stage.bytes, async bytes => {
           hash.update(bytes);
           for (let start=0; start<bytes.length; start+=512*1024) await local('chunk',{session,key,data:bytes.subarray(start,start+512*1024).toString('base64')});
-        }).catch(error=>{
+        }).catch(async error=>{
+          await local('chunk',{session,key,data:'',reset:true}).catch(()=>{});
           if (![403,404].includes(error.httpStatus)) throw error;
           report(primary,`File download unavailable (HTTP ${error.httpStatus})`); inaccessible = true; return null;
         });

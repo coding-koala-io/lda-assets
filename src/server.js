@@ -114,7 +114,7 @@ export function createServer(options={}){
       if(tenantRoute){runtime=registry.get(decodeURIComponent(tenantRoute[1]));if(!runtime)return send(404,{message:'Instance not found'});if(runtime.busy)return send(503,{message:'Instance storage maintenance in progress'});}
       let bytes=Buffer.alloc(0);
       if(method==='POST'){
-        const multipart=(request.headers['content-type']??'').startsWith('multipart/form-data');bytes=await readBody(request,multipart?MAX_UPLOAD_SIZE:pullPath?2*1024*1024:1024*1024);
+        const multipart=(request.headers['content-type']??'').startsWith('multipart/form-data');bytes=await readBody(request,multipart?MAX_UPLOAD_SIZE:pullPath?64*1024*1024:1024*1024);
         reqBody=multipart?`<multipart upload: ${bytes.length} bytes>`:pullPath?null:Object.fromEntries(new URLSearchParams(bytes.toString('utf8')));
       }
       if(await handleDashboard({aboutRoot:config.aboutRoot,path,method,url,bytes,headers:request.headers,registry,runtime,token,send,redirect,publicBase:publicBase(),diagnostic}))return;

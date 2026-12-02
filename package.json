@@ -1,11 +1,13 @@
 {
   "name": "lda-assets",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "LDA Local Assets: a local DAM picker and asset library for development, compatible with Optimizely CMS 13. Part of Local Developer Accelerator. Free and open source (Apache 2.0). Development use only. Not affiliated with or endorsed by Optimizely. Built by Coding Koala.",
   "type": "module",
   "main": "src/server.js",
-  "engines": {"node": ">=24"},
+  "engines": {
+    "node": ">=24"
+  },
   "license": "Apache-2.0",
   "author": "Coding Koalas Pty Ltd (https://codingkoala.io)",
   "repository": "github:coding-koala-io/lda-assets",

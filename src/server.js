@@ -34,12 +34,14 @@ export function createServer(options={}){
   const registry=new TenantRegistry(config,logger,publicBase);const token=randomBytes(32).toString('hex');
   // An explicit demo clock fixes recorded timestamps; durations still use performance.now().
   const requestTime=config.requestTime??(()=>new Date().toISOString());
+  config.pullBindAddress=()=>server?.address()?.address;
   server=http.createServer(async(request,response)=>{
     const started=performance.now();let runtime;let reqBody=null;let resBody=null;const diagnostic={};
     const auth=request.headers.authorization?.split(/\s+/)[0].toLowerCase();
     const authKind=auth==='epi-hmac'?'epi-hmac':auth==='bearer'?'bearer':request.headers['x-user-sso-id']?'sso':auth??'none';
     response.setHeader('X-Content-Type-Options','nosniff');
     response.on('finish',()=>{
+      if (diagnostic.suppressPullLog) return;
       const byteLength=body=>Buffer.byteLength(typeof body==='string'?body:JSON.stringify(body)??'');
       const entry={ts:requestTime(),method:request.method,url:redactUrl(request.url),status:response.statusCode,ms:Math.round(performance.now()-started),authKind,headers:safeHeaders(request.headers),reqBody:config.logBodies?truncate(sanitizeLog(reqBody)):null,resBody:config.logBodies?truncate(sanitizeLog(resBody)):null,reqTruncated:config.logBodies&&byteLength(reqBody)>65536,resTruncated:config.logBodies&&byteLength(resBody)>65536};
       (runtime&&!diagnostic.suppressTenantLog?runtime.log:registry.unrouted).append(entry);
@@ -54,6 +56,8 @@ export function createServer(options={}){
     const redirect=location=>{response.setHeader('Location',location);return send(303,'Redirecting','text/plain; charset=utf-8');};
     try{
       const url=new URL(request.url,'http://localhost');const path=url.pathname.replace(/\/$/,'')||'/';const method=request.method;
+      const pullPath = /^\/tenants\/[^/]+\/pull(?:\/|$)/.test(path);
+      if (pullPath) diagnostic.suppressPullLog = true;
       const sdk=/^\/i\/([^/]+)(?:\/(.*))?$/.exec(path);
       if(sdk){
         if(!config.allowRemoteApi&&isCmpApiRoute('/'+(sdk[2]??''))&&!loopbackAddress(request.socket.remoteAddress))return send(403,{message:REMOTE_API_MESSAGE});
@@ -110,13 +114,13 @@ export function createServer(options={}){
       if(tenantRoute){runtime=registry.get(decodeURIComponent(tenantRoute[1]));if(!runtime)return send(404,{message:'Instance not found'});if(runtime.busy)return send(503,{message:'Instance storage maintenance in progress'});}
       let bytes=Buffer.alloc(0);
       if(method==='POST'){
-        const multipart=(request.headers['content-type']??'').startsWith('multipart/form-data');bytes=await readBody(request,multipart?MAX_UPLOAD_SIZE:1024*1024);
-        reqBody=multipart?`<multipart upload: ${bytes.length} bytes>`:Object.fromEntries(new URLSearchParams(bytes.toString('utf8')));
+        const multipart=(request.headers['content-type']??'').startsWith('multipart/form-data');bytes=await readBody(request,multipart?MAX_UPLOAD_SIZE:pullPath?64*1024*1024:1024*1024);
+        reqBody=multipart?`<multipart upload: ${bytes.length} bytes>`:pullPath?null:Object.fromEntries(new URLSearchParams(bytes.toString('utf8')));
       }
       if(await handleDashboard({aboutRoot:config.aboutRoot,path,method,url,bytes,headers:request.headers,registry,runtime,token,send,redirect,publicBase:publicBase(),diagnostic}))return;
       return send(404,{message:'Not found'});
     }catch(error){
-      logger.error(error.stack??error.message);
+      if (!diagnostic.suppressPullLog) logger.error(error.stack??error.message);
       if(!response.headersSent){
         const status=error.status??(error.code==='ENOENT'?404:400);
         if((request.headers.accept??'').includes('text/html'))send(status,page('Request could not be completed',`<p class="error" role="alert">${e(error.message)}</p><p>Return to the previous page to correct the form. ${'<a href="/">Open instances</a>'}</p>`),'text/html; charset=utf-8',ADMIN_PAGE_HEADERS);

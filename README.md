@@ -50,6 +50,40 @@ Keep this terminal open while using Local Assets. Press Ctrl+C to stop it.
 
 Working on the code itself? See [Getting started from source](#getting-started-from-source).
 
+## Copy from your DAM into Local Assets (optional)
+
+Off by default: a new instance has **no remote set** and makes no remote requests. This is a manual pull into a local library, for development use only, not a replacement for Optimizely DAM. There is no scheduled pull or live proxy. The site continues to use only Local Assets.
+
+Pulled data may include personal information. Keep it on an encrypted computer and delete it when the work ends.
+
+**No provider-enforced read-only credential has been verified for this mode. Remote read-only behavior is enforced by the pull code’s fixed request allowlist.** These CMP credentials can authorize writes. The pull permits only the reads listed below, plus the exact OAuth refresh POST for authentication.
+
+1. Start Local Assets with `HOST=127.0.0.1` (default), no public addresses, and `LDA_ALLOW_REMOTE_API` disabled. Create an instance for the copy, for example `client-copy`. If linking Local Graph, use its `http://127.0.0.1:8082` address and a separate local Graph tenant from your CMS's normal synchronization target.
+2. Obtain OAuth authorization-code access using **your own authorized CMP user account**, with the vendor's OAuth app flow. From this folder run `npm run pull -- configure client-copy`. Masked prompts ask for the OAuth client ID, client secret and initial refresh token; they go straight into your Windows Credential Manager entry `LDA/Assets/client-copy`. Never paste secrets into commands, configuration files or tickets. App-only client-credentials authentication is not used.
+3. Run `npm run pull -- run client-copy`. Read the first-pull notice and type `I'm allowed` to confirm permission. If the library already holds assets, folders or usage records, type `replace local` or `cancel`. A later upload, edit or CMS lineage write counts as a local change too. A concurrent change during the pull prevents commit. `--allowed` and `--replace-local` are explicit noninteractive equivalents of these confirmations; the notice is still printed.
+4. To include originals and renditions, set a **total** cap, for example `npm run pull -- run client-copy --files --max-bytes 104857600` (100 MiB, maximum 1 GiB). The default copies metadata and folders only. After a failure, repeat the same options with `--resume`; completed assets and folders are reused. An abandoned CLI lease expires after 30 seconds. A new pull without `--resume` discards interrupted staging. With a linked local Graph, click **Sync all to Graph now** to make the copy searchable by the CMS.
+5. Inspect the dashboard's **Pull** section or `npm run pull -- status client-copy` for source, time, asset count, result, history and unresolved links. Run `npm run pull -- delete client-copy` (or **Delete pulled data**) to remove the copied library, files, interrupted staging, reports and content request logs in one action. Documents indexed into a linked Local Graph are removed too; that local tool must be running, or deletion stops with a retry message. The remote configuration and OS credential entry remain; remove the latter in Windows Credential Manager when access is no longer needed.
+
+For another local port, append `--server http://127.0.0.1:PORT` to every command. Run commands as the developer who owns the Windows credential entry. A Windows service keeps serving while this developer CLI reads the remote; credentials never enter the service process or its logs. Pull control uses the same local admin protections and CSRF token as the dashboard. Metadata and binary chunks cross only this local connection. The service owns staging in the existing sensitive instance data folder; no developer access to its files is required. Refresh tokens rotate in Windows Credential Manager before data reads; access tokens stay in CLI memory. No credentials or derived headers are written to tool files. No telemetry or new dependency was added.
+
+Remote requests are sequential, **one request per second by default**, with a **10-second timeout per API request (including response body) and a 10-second idle stall timeout on binary file downloads**. HTTP 429 honors numeric or HTTP-date `Retry-After`, with at most three attempts. A longer wait keeps the local session alive; it never blocks serving. Failed pulls retain the last good copy. A successfully staged copy is published by an atomic metadata replacement. Local files use fresh IDs so an interrupted pull cannot overwrite the served files. Serving during a pull has a tested **p95 limit of 250 ms** for a synthetic picker + stats request pair on this machine; this is a local development test, not a production performance guarantee.
+
+The fixed outbound allowlist is:
+
+| Method | Address | Body |
+|---|---|---|
+| POST | `https://accounts.cmp.optimizely.com/o/oauth2/v1/token` | JSON with exactly `client_id`, `client_secret`, `refresh_token`, `grant_type: refresh_token` (authentication only) |
+| GET | `https://api.cmp.optimizely.com/v3/folders` and `/assets` | None; only numeric `offset` and `page_size` query parameters |
+| GET | `/v3/images/{id}`, `/videos/{id}`, `/raw-files/{id}` | None |
+| GET | `/v3/assets/{id}/fields`, `/v3/assets/{id}/renditions`, `/v3/renditions/{id}` | None |
+| GET | Returned HTTPS media URLs at `images`, `videos`, `files`, `assets` or `downloads` (optionally followed by digits) under `.cmp.optimizely.com` | None; no OAuth header; no redirects |
+
+No other remote call can pass this boundary. Credentials are masked in the dashboard. Arbitrary custom metadata and field values are retained in local records and in the Graph projection's `PullMetadata` JSON string, alongside `RemoteId` and `ParentAssetId`; existing local Graph fields keep their usual shape. Renditions are separate local assets with parent relationships. Metadata links to copied files are rewritten to this local instance. Omitted files and other links appear in the report, with URL query credentials removed; unavailable links point at a local missing-file route so the site never falls back to the real service.
+
+Limits: only accessible current metadata is copied; no users, permissions or workflows. Rendition endpoints are experimental. Offset pagination sorted by modification time cannot guarantee a consistent snapshot while the remote library changes. Duplicate identities or broken folder relationships fail the pull; restart if the source changed. Third-party download hosts, redirects and plain HTTP media links are not downloaded and are reported. Signed download URLs are held only in memory and are fetched again if their asset was not checkpointed. A metadata-only copy has no offline file bytes. Local Graph indexing is a separate local action and is never pointed at the real service by pull mode. CMS synchronization targets must remain separate; the tool cannot reconfigure a CMS or an external Graph job for you.
+
+Implementation sources: public [CMP authentication](https://docs.optimizely.com/content-marketing-platform/docs/authenticate), [assets](https://docs.optimizely.com/content-marketing-platform/api/get-assets), [folders](https://docs.optimizely.com/content-marketing-platform/api/get-folders), [image metadata](https://docs.optimizely.com/content-marketing-platform/api/get-imagesid), and [experimental renditions](https://docs.optimizely.com/content-marketing-platform/api/get-assetsassetidrenditions). Tests use invented data from a local fake only; no customer account, credentials, data or recorded traffic was used. Run `node --test test/pull.test.js` for the requirement's proven-when checks.
+
 ## Why developers use it
 
 - **Build DAM features before your DAM is connected.** Pick, preview and query assets on your machine.
@@ -59,7 +93,7 @@ Working on the code itself? See [Getting started from source](#getting-started-f
 
 ## What it doesn't do (read before you rely on it)
 
-- No image resizing, renditions, transcoding, CDN or cloud upload APIs.
+- No image resizing, rendition generation, transcoding, CDN or cloud upload APIs.
 - Credentials are deliberately permissive on the CMS endpoints: never expose it to a network.
 - Usage tracking is best effort.
 - Behaviour differs from the real service. Always test against the real DAM before release.
@@ -81,7 +115,7 @@ Moving a site from CMS 12? Coding Koala also offers a paid readiness review: [Re
    ```
 
    Open <http://localhost:8083/>. There are no runtime dependencies.
-3. **Create and prepare an instance.** Enter a name under **New instance**. On its page, fill in **Graph link** with the gateway address (default `http://localhost:8082`) and that Graph instance's push `appKey` and `secret`. Upload files or click **Add sample assets**, then **Sync all to Graph now**. **Check DAM visibility** must show **yes**.
+3. **Create and prepare an instance.** Enter a name under **New instance**. On its page, fill in **Graph link** with the gateway address (default `http://127.0.0.1:8082`) and that Graph instance's push `appKey` and `secret`. Upload files or click **Add sample assets**, then **Sync all to Graph now**. **Check DAM visibility** must show **yes**.
 4. **Connect the CMS.** Copy the instance's **Connect** snippet into `appsettings.Development.json`. Its shape is:
 
    ```json
@@ -166,7 +200,7 @@ Configuration is validated at startup and hot reloaded after 300 ms. Renaming an
 
 Every page shows a development-only banner; standard footers end with **About · Privacy · Licence**, the CMS asset picker footer shows only **About**, and **Legal notice** is reached from the About page. About pages follow the same access rules as the dashboard. In the asset picker, which the CMS opens for editors, the footer links open in a new tab.
 
-The home page lists instance names, asset counts, Graph links and last synchronization. Each instance page provides **Connect**, **Graph link**, **Assets**, **Folders**, **Usage**, **Requests**, and **Danger zone** sections. Asset pages expose metadata, folder movement, file replacement and usage. Folders can be created, renamed and deleted only when empty; the root folder is permanent.
+The home page lists instance names, asset counts, Graph links and last synchronization. Each instance page provides **Connect**, **Graph link**, **Pull**, **Assets**, **Folders**, **Usage**, **Requests**, and **Danger zone** sections. Asset pages expose metadata, folder movement, file replacement and usage. Folders can be created, renamed and deleted only when empty; the root folder is permanent. A configured pull keeps its instance ID because the developer's Windows credential entry uses that ID.
 
 Request logs retain 500 entries in memory and show the latest 200 on the instance page. Numbered detail pages display bounded request/response data. Log files rotate at 50 MB with three archives. Authentication headers, SSO identity, cookies, keys, CSRF values and token credentials are redacted. HTML responses are summarized so connection secrets are not written to logs.
 
@@ -248,12 +282,22 @@ Install does not read the old service's settings, so also pass `-Port <n>` if th
 - Local development only; CMS/CMP endpoint credentials are deliberately permissive. Token values are not validated on later requests.
 - No image resizing, renditions generation, transcoding, video dimension extraction, CDN, cloud upload APIs or full-screen Embeddable DAM.
 - Usage list and asset URL responses implement a small best-effort CMP surface. There is no cloud authentication, authorization, or tracking reconciliation.
-- A linked Graph gateway must support the `cmp` source, media interfaces and public asset visibility. Sync before starting the CMS. Changing the linked Graph gateway does not purge the former gateway; remove its documents before relinking if needed.
+- A linked Graph gateway must support the `cmp` source, media interfaces and public asset visibility. Sync before starting the CMS. Changing the linked Graph gateway removes projected pulled documents from the former Local Graph target, while locally uploaded instances do not purge the former gateway; remove their documents before relinking if needed.
 - File writes and metadata writes are individually atomic, not a transaction across a filesystem crash. Small local libraries are intended; file reads and JSON snapshots run in-process.
+
+## Not supported yet
+
+These features are not supported in LDA Local Assets:
+
+- **Editor DAM library view:** not supported (the configured library address returns HTTP `404`).
+- **Image renditions on CMS 13.3:** not supported (untested; requires a CMS 13.4 site to test, and no local resizing or rendition generation is performed).
+- **Cloud-only services (outside the scope of a local tool):** Graph Portal, Find account setup, and Personalized Search are not supported.
 
 ## Files
 
 `src/server.js` owns HTTP dispatch and CLI shutdown. `product.js` holds the product name and version (read from `package.json`); `product-ui.js` and `about.js` provide the banner, footer and about pages. `tenants.js` handles configuration and instance runtimes; `tenant-create.js` generates credentials. `store.js` persists assets/folders/usage and file bytes. `multipart.js` parses uploads; `dimensions.js` reads image headers. `graph-sync.js` pushes models/documents and records failures. `dashboard.js`, `dashboard-style.js` and `dashboard-routes.js` provide administration; `picker.js` serves the popup. `cms-settings.js` builds CMS snippets; `admin-access.js` checks browser administration; `request-log.js` handles rotated redacted logs. `scripts/` contains Windows service tooling and the release build (`build-release.mjs`, `release-notes.mjs`); `test/` contains synthetic protocol, media, admin, persistence, synchronization and mocked service tests.
+
+`pull-cli.js` runs developer-initiated copies; `pull-remote.js` is the fixed remote request boundary. `pull-import.js` maps and sanitizes metadata, folders and renditions. `pull-session.js` handles local staging, leases, edit checks, publication and deletion. `pull-vault.js` and `pull-vault.ps1` use Windows Credential Manager through anonymous pipes. `test/pull.test.js` exercises the proven-when cases using an invented local service.
 
 ## Releases
 
@@ -268,7 +312,7 @@ The HTTP API and CMS client behaviour are described in [docs/protocol.md](docs/p
 Proudly built and maintained by [Coding Koala](https://codingkoala.io/work/local-developer-accelerator), a software company in Sydney, Australia. LDA Local Assets is free and open source under the Apache License 2.0: use it, change it and share it. Every released version stays under that licence, and the licence cannot be withdrawn. No account, no sign-up. Everything in this repository works on its own; nothing is held back for a paid version.
 
 - **Your data:** it runs on your machine and stores content there. It sends nothing to Coding Koala. Nothing checks for updates in the background: only `lda list` and `lda upgrade --check` contact api.github.com, unless you run `lda config set checkUpdates true`. Installs and upgrades download from GitHub. The Graph link connects to the Graph gateway address you configure (normally the local LDA Local Graph). Every call is listed in [PRIVACY.md](PRIVACY.md#network-connections).
-- **Your Optimizely agreement:** LDA contains no Optimizely code ([CLEAN-ROOM.md](CLEAN-ROOM.md)) and is not designed to replace your Optimizely subscription for any live site. It needs no Optimizely credentials; assets synchronize to the Graph gateway you configure through the instance's Graph link. Before use, check your agreement's terms on development use, redirection, competing products and reverse engineering ([LEGAL-NOTICE.md](LEGAL-NOTICE.md)).
+- **Your Optimizely agreement:** LDA contains no Optimizely code ([CLEAN-ROOM.md](CLEAN-ROOM.md)) and is not designed to replace your Optimizely subscription for any live site. Normal local use needs no Optimizely credentials (the optional pull command uses your own CMP credentials from Windows Credential Manager); assets synchronize to the Graph gateway you configure through the instance's Graph link. Before use, check your agreement's terms on development use, redirection, competing products and reverse engineering ([LEGAL-NOTICE.md](LEGAL-NOTICE.md)).
 - **Maintenance:** fixes ship as new releases ([CHANGELOG.md](CHANGELOG.md)); only the latest release gets fixes. If this repository ever goes away, the licence lets you keep, fork and run any released version. Bugs and ideas: [GitHub issues](https://github.com/coding-koala-io/lda-assets/issues).
 - **Security:** security@codingkoala.io. We aim to acknowledge reports within 2 business days ([SECURITY.md](https://github.com/coding-koala-io/lda-assets/blob/main/SECURITY.md)).
 

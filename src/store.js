@@ -18,22 +18,29 @@ export function fileProperties(file) {
 }
 export const fileUrl = (tenant, asset, publicBase) => `${publicBase.replace(/\/$/, '')}/i/${tenant.id}/files/${asset.id}.${asset.ext}`;
 
+export function validateStoreState(state) {
+  if (state.version !== 1 || !Array.isArray(state.assets) || !Array.isArray(state.folders) || !Array.isArray(state.usages) || state.folders.filter(f => f.parentId === null).length !== 1) throw new Error('Invalid asset store');
+  const folderMap = new Map(state.folders.map(f => [f.id, f]));
+  if (folderMap.size !== state.folders.length || state.folders.some(f => !/^[a-f0-9]{32}$/.test(f.id) || typeof f.name !== 'string' || f.parentId !== null && !folderMap.has(f.parentId))) throw new Error('Invalid folder');
+  for (const f of state.folders) {
+    const visited = new Set([f.id]); let parent = f.parentId;
+    while (parent !== null) { if (visited.has(parent)) throw new Error('Folder cycle'); visited.add(parent); parent = folderMap.get(parent).parentId; }
+  }
+  if (new Set(state.assets.map(a => a.id)).size !== state.assets.length || state.assets.some(a => !/^[a-f0-9]{32}$/.test(a.id) || !/^[a-z0-9]{1,12}$/.test(a.ext) || !folderMap.has(a.folderId) || !['image','video','raw_file'].includes(a.type))) throw new Error('Invalid asset');
+  for (const key of ['pendingDeletes','syncedIds']) if (state[key] && (!Array.isArray(state[key]) || state[key].some(value => !/^[a-f0-9]{32}$/.test(value)))) throw new Error('Invalid synchronization state');
+}
+
 /** JSON metadata and immutable file IDs are scoped to a single instance. */
 export class Store {
   constructor({dataDir = './data', logger = console} = {}) {
     this.dataDir = dataDir; this.logger = logger; this.memoryFiles = new Map();
     const rootId = id();
-    this.state = {version: 1, assets: [], folders: [{id: rootId, name: 'Root', parentId: null}], usages: [], pendingDeletes: [], syncedIds: [], lastSync: null};
+    this.state = {version: 1, localRevision: 0, assets: [], folders: [{id: rootId, name: 'Root', parentId: null}], usages: [], pendingDeletes: [], syncedIds: [], lastSync: null};
     if (dataDir !== ':memory:' && existsSync(join(dataDir, 'assets.json'))) {
       const file = join(dataDir, 'assets.json');
       try {
         const state = JSON.parse(readFileSync(file, 'utf8'));
-        if (state.version !== 1 || !Array.isArray(state.assets) || !Array.isArray(state.folders) || !Array.isArray(state.usages) || state.folders.filter(f => f.parentId === null).length !== 1) throw new Error('Invalid asset store');
-        const folderIds = new Set(state.folders.map(f => f.id));
-        if (folderIds.size !== state.folders.length || state.folders.some(f => !/^[a-f0-9]{32}$/.test(f.id) || typeof f.name !== 'string' || f.parentId !== null && !folderIds.has(f.parentId))) throw new Error('Invalid folder');
-        for (const f of state.folders) { const visited = new Set([f.id]); let parent = f.parentId; while (parent !== null) { if (visited.has(parent)) throw new Error('Folder cycle'); visited.add(parent); parent = state.folders.find(f => f.id === parent).parentId; } }
-        if (new Set(state.assets.map(a => a.id)).size !== state.assets.length || state.assets.some(a => !/^[a-f0-9]{32}$/.test(a.id) || !/^[a-z0-9]{1,12}$/.test(a.ext) || !folderIds.has(a.folderId) || !['image','video','raw_file'].includes(a.type))) throw new Error('Invalid asset');
-        for (const key of ['pendingDeletes','syncedIds']) if (state[key] && (!Array.isArray(state[key]) || state[key].some(value => !/^[a-f0-9]{32}$/.test(value)))) throw new Error('Invalid synchronization state');
+        validateStoreState(state);
         this.state = {...this.state, ...state};
         // Upgrade older libraries once at load time; HTTP HEAD/304 never read file bytes.
         for (const asset of this.assets) {
@@ -51,16 +58,27 @@ export class Store {
   get rootId() { return this.state.folders.find(folder => folder.parentId === null).id; }
   asset(assetId) { const asset = this.assets.find(asset => asset.id === assetId); if (!asset) throw fail('Asset not found', 404); return asset; }
   folder(folderId) { const folder = this.state.folders.find(folder => folder.id === folderId); if (!folder) throw fail('Folder not found', 404); return folder; }
-  changed() {
+  changed(local = true) {
+    if (local) this.state.localRevision = (this.state.localRevision ?? 0) + 1;
     this.dirty = true; clearTimeout(this.timer);
     this.timer = setTimeout(() => { try { this.flush(); } catch (error) { this.logger.error(`Persistence failed: ${error.message}`); } }, 100); this.timer.unref();
   }
   flush() {
     clearTimeout(this.timer);
     if (!this.dirty || this.dataDir === ':memory:') return;
+    this.writeSnapshot(this.state);
+    this.dirty = false;
+  }
+  replaceState(next) {
+    clearTimeout(this.timer);
+    if (this.dataDir !== ':memory:') this.writeSnapshot(next);
+    this.state = next;
+    this.dirty = false;
+  }
+  writeSnapshot(state) {
     mkdirSync(this.dataDir, {recursive: true});
     const file = join(this.dataDir, 'assets.json'); const temporary = `${file}.${randomUUID()}.tmp`;
-    try { writeFileSync(temporary, JSON.stringify(this.state, null, 2) + '\n'); renameSync(temporary, file); this.dirty = false; }
+    try { writeFileSync(temporary, JSON.stringify(state, null, 2) + '\n'); renameSync(temporary, file); }
     finally { if (existsSync(temporary)) unlinkSync(temporary); }
   }
   filePath(asset) { return join(this.dataDir, 'files', `${asset.id}.${asset.ext}`); }

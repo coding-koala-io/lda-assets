@@ -5,6 +5,11 @@ Not affiliated with or endorsed by Optimizely.
 All notable changes to LDA Local Assets are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-02
+
+### Added
+- Optional, Windows-user pull command (`npm run pull`) to copy accessible Optimizely DAM (CMP) metadata, folders, custom fields and optional capped files/renditions into a local instance, with read-only request enforcement, atomic staging/resume, local-edit protection, provenance, deletion and synthetic offline tests.
+
 ## [1.2.0] - 2026-11-18
 
 ### Added
